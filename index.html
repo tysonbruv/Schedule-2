@@ -620,6 +620,8 @@ html.lawn-ad-open, html.lawn-ad-open body { overflow:hidden;overscroll-behavior:
   .unpaid-invoice-filter button { padding:8px 10px; font-size:11px; }
   .unpaid-toolbar > .add-unpaid-button { padding:8px 10px; font-size:11px; }
 }
+/* Each orange count belongs to earlier completed visits, not the next booking. */
+.unpaid-visit-count { color:var(--due-orange); font-size:11px; font-weight:600; margin-top:5px; white-space:nowrap; }
 </style></head>
 <body>
 <a class="skip-link" href="#main">Skip to schedule</a><div class="app-shell"><header class="app-header">
@@ -2661,12 +2663,56 @@ function stampNumber(stamp){
 }
 
 
+
+// Completed visits keep their own amount, date and invoice status. The link
+// uses the saved client ID, so two clients with the same name stay separate.
+function scheduleOwner(job) {
+  if (!job || job.type === 'event') return null;
+  return job.sourceClientId
+    ? clients.find(client => client.id === job.sourceClientId && !client.sourceClientId) || null
+    : job;
+}
+
+function outstandingVisitCount(client) {
+  const ownerId = client.sourceClientId || client.id;
+  return clients.filter(job => isUnpaidJob(job) &&
+    (job.id === ownerId || job.sourceClientId === ownerId)).length;
+}
+
+function unpaidVisitMarkup(client) {
+  const count = outstandingVisitCount(client);
+  return count ? '<div class="unpaid-visit-count">unpaid x' + count + '</div>' : '';
+}
+
+function createOutstandingVisit(client, date, invoiced = false) {
+  const visit = normalizeClient({...client, id:makeId(), sourceClientId:client.id,
+    type:'oneoff', cycle:0, nextDue:date, lastCompleted:date,
+    paid:false, finished:true, activeJob:false, invoiced, updatedAt:nowStamp()});
+  clients.push(visit);
+  return visit;
+}
+
+function preserveUnpaidVisit(client) {
+  if (!isUnpaidJob(client) || client.sourceClientId) return;
+  createOutstandingVisit(client, client.lastCompleted || client.nextDue, client.invoiced);
+  client.finished = false;
+  client.paid = (client.type || 'recurring') === 'recurring';
+  client.invoiced = false;
+}
+
+function scheduleAgainButton(job) {
+  if (!scheduleOwner(job)) return '';
+  return '<button class="small-btn" onclick="event.stopPropagation();scheduleOnCallJob(\'' +
+    job.id + '\')">Add to schedule</button>';
+}
+
 function normalizeClient(
   c,
   fallbackStamp=null
 ){
 
   return {
+    sourceClientId: typeof c.sourceClientId === "string" ? c.sourceClientId : "",
     invoiceRequired: c.type !== "event" && c.invoiceRequired === true,
     invoiced: c.invoiceRequired === true && c.paid === false && c.invoiced === true,
 
@@ -3854,9 +3900,7 @@ function renderAllClients(){
 
 
         if(
-          c.type ===
-          "oncall" &&
-          !c.activeJob
+          !c.sourceClientId && (c.type !== "oncall" || !c.activeJob || isUnpaidJob(c))
         ){
 
           const jobButton =
@@ -4071,7 +4115,7 @@ function makeUnpaidRecord({clientId = "", name = "", price, date, notes = ""}){
   }
 
   return normalizeClient({
-    id: makeId(), name: jobName, address: source?.address || "", suburb: source?.suburb || "",
+    id: makeId(), sourceClientId: source?.id || "", name: jobName, address: source?.address || "", suburb: source?.suburb || "",
     phone: source?.phone || "", price: amount, cycle: 0,
     nextDue: date, lastCompleted: date, notes: String(notes).trim(), type: "oneoff",
     invoiceRequired: Boolean(source?.invoiceRequired), invoiced: false,
@@ -4281,6 +4325,7 @@ function renderUnpaidJobs(){
           '\',\'unpaidJobsScreen\')">' +
           'Edit' +
           '</button>' +
+          scheduleAgainButton(c) +
 
           '<button class="paid-btn" onclick="event.stopPropagation();openPaidPopup(\'' +
           c.id +
@@ -4772,6 +4817,8 @@ function renderNormalList(list){
             ) +
           '</div>' +
 
+          unpaidVisitMarkup(c) +
+
           nextRecurringDateMarkup(
             c
           ) +
@@ -5174,78 +5221,36 @@ function storeAction(
 ========================================================= */
 
 function finishClient(id){
-
-  const c =
-    clients.find(
-      x =>
-        x.id === id
-    );
-
-
-  if(
-    !c ||
-    c.type ===
-    "event" ||
-    isUnpaidJob(c)
-  ){
-
-    return;
-
+  const client = clients.find(item => item.id === id);
+  if (!client || client.type === 'event' || client.sourceClientId || isUnpaidJob(client)) return;
+  if (lastAction?.createdDebtId && lastAction.before.id === id &&
+      Date.now() - lastAction.completedAt < 800) return;
+  storeAction(client, 'finish');
+  lastAction.completedAt = Date.now();
+  const completedDate = iso(today());
+  if (client.type === 'oneoff') {
+    client.lastCompleted = completedDate;
+    client.finished = true;
+    client.paid = false;
+  } else {
+    const visit = createOutstandingVisit(client, completedDate);
+    lastAction.createdDebtId = visit.id;
+    if (client.type === 'oncall') {
+      client.lastCompleted = completedDate;
+      client.activeJob = false;
+      client.paid = false;
+    } else {
+      advanceRecurringSchedule(client);
+      client.paid = true;
+    }
+    client.finished = false;
   }
-
-
-  storeAction(
-    c,
-    "finish"
-  );
-
-
-  if(
-    c.type ===
-    "oneoff" ||
-    c.type ===
-    "oncall"
-  ){
-
-    c.lastCompleted =
-      iso(
-        today()
-      );
-
-    c.finished =
-      true;
-
-    c.paid =
-      false;
-
-  }
-  else{
-
-    advanceRecurringSchedule(
-      c
-    );
-
-
-    c.paid =
-      false;
-
-  }
-
-
-  c.invoiced = false;
-  touchClient(
-    c
-  );
-
-
-  selectedClientId =
-    null;
-
-
+  client.invoiced = false;
+  touchClient(client);
+  selectedClientId = null;
   saveLocal();
-
   render();
-
+  renderUnpaidJobs();
 }
 
 
@@ -5547,6 +5552,11 @@ function undoLastAction(){
 
   }
 
+
+  if (lastAction.createdDebtId) {
+    const debt = clients.find(item => item.id === lastAction.createdDebtId);
+    if (debt) markClientDeleted(debt);
+  }
 
   const before =
     deepCopy(
@@ -6080,142 +6090,41 @@ function addPersonalEvent(){
 ========================================================= */
 
 function scheduleOnCallJob(id){
-
-  const c =
-    clients.find(
-      item =>
-        item.id === id &&
-        item.type ===
-        "oncall"
-    );
-
-
-  if(
-    !c ||
-    c.activeJob
-  ){
-
-    return;
-
-  }
-
-
-  onCallScheduleClientId =
-    id;
-
-  onCallScheduleClientName.textContent =
-    c.name;
-
-  onCallScheduleDate.value =
-    iso(
-      today()
-    );
-
-
-  show(
-    "onCallScheduleScreen"
-  );
-
-
-  window.scrollTo(
-    0,
-    0
-  );
-
+  const client = scheduleOwner(clients.find(item => item.id === id));
+  if (!client) return;
+  onCallScheduleClientId = client.id;
+  onCallScheduleClientName.textContent = client.name;
+  onCallScheduleDate.value = iso(today());
+  show('onCallScheduleScreen');
+  window.scrollTo(0, 0);
 }
 
 
 function addOnCallJobToSchedule(){
-
-  const c =
-    clients.find(
-      item =>
-        item.id ===
-        onCallScheduleClientId &&
-        item.type ===
-        "oncall"
-    );
-
-
-  if(
-    !c ||
-    c.activeJob
-  ){
-
-    onCallScheduleClientId =
-      null;
-
-    renderAllClients();
-
-    show(
-      "allClientsScreen"
-    );
-
-    return;
-
-  }
-
-
-  const selectedDate =
-    onCallScheduleDate.value;
-
-
-  if(!selectedDate){
-
+  const client = clients.find(item => item.id === onCallScheduleClientId && !item.sourceClientId);
+  if (!client || client.type === 'event') return;
+  const date = onCallScheduleDate.value;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || iso(dateFromIso(date)) !== date) {
     onCallScheduleDate.focus();
-
     return;
-
   }
-
-
-  c.nextDue =
-    selectedDate;
-
-  c.activeJob =
-    true;
-
-  c.finished =
-    false;
-
-  c.paid =
-    false;
-
-
-  c.invoiced = false;
-  touchClient(
-    c
-  );
-
-
-  selectedClientId =
-    null;
-
-  selectedDirectoryClientId =
-    null;
-
-  onCallScheduleClientId =
-    null;
-
-
+  preserveUnpaidVisit(client);
+  client.nextDue = date;
+  client.finished = false;
+  client.paid = (client.type || 'recurring') === 'recurring';
+  client.activeJob = client.type === 'oncall';
+  client.invoiced = false;
+  touchClient(client);
+  lastAction = null;
+  selectedClientId = selectedDirectoryClientId = onCallScheduleClientId = null;
   saveLocal();
-
   render();
-
-
-  show(
-    "homeScreen"
-  );
-
-
-  window.scrollTo(
-    0,
-    0
-  );
-
-
-  document.dispatchEvent(new CustomEvent('lawn:schedule-saved', { detail: { id: c.id, type: 'oncall', operation: 'schedule' } }));
-
+  renderUnpaidJobs();
+  show('homeScreen');
+  window.scrollTo(0, 0);
+  document.dispatchEvent(new CustomEvent('lawn:schedule-saved', {
+    detail:{id:client.id, type:client.type || 'recurring', operation:'schedule'}
+  }));
 }
 
 
@@ -6579,6 +6488,12 @@ function saveClientForm(){
 
       const previousType =
         c.type;
+
+      if (isUnpaidJob(c) && !c.sourceClientId &&
+          (data.nextDue !== c.nextDue || previousType !== savedType ||
+           (isOnCallJob && schedulingNewOnCallJob))) {
+        preserveUnpaidVisit(c);
+      }
 
       Object.assign(
         c,
