@@ -622,6 +622,21 @@ html.lawn-ad-open, html.lawn-ad-open body { overflow:hidden;overscroll-behavior:
 }
 /* Each orange count belongs to earlier completed visits, not the next booking. */
 .unpaid-visit-count { color:var(--due-orange); font-size:11px; font-weight:600; margin-top:5px; white-space:nowrap; }
+.monthly-bank-review { box-sizing:border-box; width:min(580px, calc(100% - 28px)); max-height:calc(100dvh - 40px); margin:auto; padding:26px; border:1px solid var(--border); border-radius:22px; background:var(--panel); color:var(--text); box-shadow:0 24px 80px #0005; overflow:auto; }
+.monthly-bank-review::backdrop { background:#0008; }
+.monthly-bank-review h2 { font-size:23px; line-height:1.3; letter-spacing:-.6px; }
+#monthly-bank-description, #monthly-bank-empty { color:var(--muted); font-size:13px; line-height:1.6; margin-top:12px; }
+.monthly-bank-jobs { margin:20px 0; padding-left:20px; }
+.monthly-bank-jobs li { padding:12px 0; border-bottom:1px solid var(--border2); }
+.monthly-bank-row { display:flex; justify-content:space-between; align-items:center; gap:14px; }
+.monthly-bank-row > div { min-width:0; }
+.monthly-bank-row strong, .monthly-bank-row span { display:block; overflow-wrap:anywhere; }
+.monthly-bank-row strong { font-size:14px; font-weight:600; }
+.monthly-bank-row span { color:var(--muted); font-size:12px; margin-top:5px; }
+.monthly-bank-paid { flex:0 0 auto; min-height:42px; background:var(--payment-orange); color:var(--payment-orange-text); border-color:var(--payment-orange-border); }
+.monthly-bank-footer { display:flex; justify-content:flex-end; margin-top:20px; }
+.monthly-bank-footer button { min-width:110px; min-height:44px; }
+@media(max-width:400px) { .monthly-bank-review { padding:20px; } .monthly-bank-review h2 { font-size:21px; } }
 </style></head>
 <body>
 <a class="skip-link" href="#main">Skip to schedule</a><div class="app-shell"><header class="app-header">
@@ -1216,6 +1231,14 @@ html.lawn-ad-open, html.lawn-ad-open body { overflow:hidden;overscroll-behavior:
 <!-- =========================
      PAID POPUP
 ========================= -->
+<dialog id="monthly-bank-review" class="monthly-bank-review" aria-labelledby="monthly-bank-title" aria-describedby="monthly-bank-description">
+  <h2 id="monthly-bank-title">Check bank account these jobs</h2>
+  <p id="monthly-bank-description">Check your bank for each cut below. Tap Paid only when its payment has arrived.</p>
+  <ul id="monthly-bank-jobs" class="monthly-bank-jobs"></ul>
+  <p id="monthly-bank-empty" hidden>All paid up. There are no unpaid jobs left to check.</p>
+  <p id="monthly-bank-status" class="sr-only" role="status" aria-live="polite"></p>
+  <div class="monthly-bank-footer"><button type="button" id="monthly-bank-continue" class="primary-button">Continue</button></div>
+</dialog>
 <div class="paid-pop" id="paidPopup" role="dialog" aria-modal="true" aria-labelledby="paid-title" aria-describedby="paid-description">
   <div class="paid-box">
     <div class="paid-title" id="paid-title">Payment received?</div>
@@ -2666,6 +2689,135 @@ function stampNumber(stamp){
 
 // Completed visits keep their own amount, date and invoice status. The link
 // uses the saved client ID, so two clients with the same name stay separate.
+// Remember Continue separately for each account (and for Guest Mode).
+let monthlyBankReady = false;
+let monthlyBankReview = null;
+const monthlyBankAcknowledged = new Map();
+
+function monthlyBankScope() {
+  return activeStorageMode === 'user' && currentUser
+    ? 'user.' + currentUser.id : 'guest';
+}
+
+function monthlyBankKey(scope) {
+  return 'lawnLoop.monthlyBankReview.v1.' + scope;
+}
+
+function monthlyBankMonth() {
+  return iso(today()).slice(0, 7);
+}
+
+function monthlyBankWasAcknowledged(scope, month) {
+  if (monthlyBankAcknowledged.get(scope) === month) return true;
+  try { return localStorage.getItem(monthlyBankKey(scope)) === month; }
+  catch { return false; }
+}
+
+function monthlyBankDueDate(job) {
+  return job.visitDueDate || job.lastCompleted || job.nextDue;
+}
+
+function monthlyBankJobs() {
+  return clients.filter(isUnpaidJob).slice().sort((a, b) =>
+    String(monthlyBankDueDate(a)).localeCompare(String(monthlyBankDueDate(b))) ||
+    String(a.name).localeCompare(String(b.name)) || String(a.id).localeCompare(String(b.id)));
+}
+
+function renderMonthlyBankReview() {
+  const list = document.getElementById('monthly-bank-jobs');
+  const scrollPosition = list.scrollTop;
+  const jobs = monthlyBankJobs();
+  const rows = jobs.map(job => {
+    const item = document.createElement('li');
+    const row = document.createElement('div');
+    row.className = 'monthly-bank-row';
+    const details = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = job.name;
+    const date = document.createElement('span');
+    const due = dateFromIso(monthlyBankDueDate(job));
+    date.textContent = 'Cut due ' + (Number.isNaN(due.getTime()) ? 'date unavailable' :
+      due.toLocaleDateString('en-AU', {weekday:'short', day:'numeric', month:'short', year:'numeric'}));
+    const amount = document.createElement('span');
+    amount.textContent = money(job.price);
+    details.append(name, date, amount);
+    const paid = document.createElement('button');
+    paid.type = 'button';
+    paid.className = 'small-btn monthly-bank-paid';
+    paid.textContent = 'Paid';
+    paid.setAttribute('aria-label', 'Mark ' + job.name + ', ' + date.textContent + ', ' + amount.textContent + ' paid');
+    paid.addEventListener('click', () => markMonthlyBankJobPaid(job.id));
+    row.append(details, paid);
+    item.append(row);
+    return item;
+  });
+  list.replaceChildren(...rows);
+  list.scrollTop = scrollPosition;
+  document.getElementById('monthly-bank-empty').hidden = jobs.length > 0;
+}
+
+function markMonthlyBankJobPaid(id) {
+  const dialog = document.getElementById('monthly-bank-review');
+  if (!dialog.open || !monthlyBankReview || monthlyBankReview.scope !== monthlyBankScope()) return;
+  const job = clients.find(item => item.id === id);
+  if (!job || !isUnpaidJob(job)) return;
+  // Use the same per-job payment, cloud-save and Undo path as Unpaid.
+  pendingPaidId = id;
+  markPaidYes();
+  renderMonthlyBankReview();
+  document.getElementById('monthly-bank-status').textContent = job.name + ' marked paid.';
+  document.getElementById('monthly-bank-continue').focus();
+}
+
+function continueMonthlyBankReview() {
+  const dialog = document.getElementById('monthly-bank-review');
+  if (!monthlyBankReview || monthlyBankReview.scope !== monthlyBankScope()) return;
+  const {scope, month, returnFocus} = monthlyBankReview;
+  monthlyBankAcknowledged.set(scope, month);
+  try { localStorage.setItem(monthlyBankKey(scope), month); } catch {}
+  monthlyBankReview = null;
+  dialog.close();
+  if (returnFocus?.isConnected) returnFocus.focus({preventScroll:true});
+}
+
+function checkMonthlyBankReview() {
+  const dialog = document.getElementById('monthly-bank-review');
+  const scope = monthlyBankScope();
+  const month = monthlyBankMonth();
+  if (dialog.open && monthlyBankReview &&
+      (monthlyBankReview.scope !== scope || monthlyBankReview.month !== month)) {
+    dialog.close();
+    monthlyBankReview = null;
+  }
+  if (!monthlyBankReady || syncInProgress || passwordRecoveryMode) return;
+  if (dialog.open) { renderMonthlyBankReview(); return; }
+  if (monthlyBankWasAcknowledged(scope, month) || document.visibilityState === 'hidden') return;
+  const screen = document.querySelector('.screen.active');
+  if (!['homeScreen', 'allClientsScreen', 'unpaidJobsScreen'].includes(screen?.id) ||
+      document.querySelector('dialog[open], .paid-pop.active, #add-menu:not([hidden])') ||
+      document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')) return;
+  // An empty schedule needs no interruption. Cloud startup has finished before this check.
+  if (!monthlyBankJobs().length) {
+    monthlyBankAcknowledged.set(scope, month);
+    try { localStorage.setItem(monthlyBankKey(scope), month); } catch {}
+    return;
+  }
+  renderMonthlyBankReview();
+  document.getElementById('monthly-bank-status').textContent = '';
+  monthlyBankReview = {scope, month, returnFocus:document.activeElement};
+  dialog.showModal();
+  document.getElementById('monthly-bank-continue').focus();
+}
+
+function initializeMonthlyBankReview() {
+  document.getElementById('monthly-bank-continue').addEventListener('click', continueMonthlyBankReview);
+  document.getElementById('monthly-bank-review').addEventListener('cancel', event => event.preventDefault());
+  document.addEventListener('visibilitychange', checkMonthlyBankReview);
+  window.addEventListener('focus', checkMonthlyBankReview);
+  document.addEventListener('click', () => queueMicrotask(checkMonthlyBankReview));
+  setInterval(checkMonthlyBankReview, 60000);
+}
+
 function scheduleOwner(job) {
   if (!job || job.type === 'event') return null;
   return job.sourceClientId
@@ -2686,7 +2838,7 @@ function unpaidVisitMarkup(client) {
 
 function createOutstandingVisit(client, date, invoiced = false) {
   const visit = normalizeClient({...client, id:makeId(), sourceClientId:client.id,
-    type:'oneoff', cycle:0, nextDue:date, lastCompleted:date,
+    type:'oneoff', cycle:0, visitDueDate:client.visitDueDate || client.nextDue, nextDue:date, lastCompleted:date,
     paid:false, finished:true, activeJob:false, invoiced, updatedAt:nowStamp()});
   clients.push(visit);
   return visit;
@@ -2694,10 +2846,12 @@ function createOutstandingVisit(client, date, invoiced = false) {
 
 function preserveUnpaidVisit(client) {
   if (!isUnpaidJob(client) || client.sourceClientId) return;
-  createOutstandingVisit(client, client.lastCompleted || client.nextDue, client.invoiced);
+  const visit = createOutstandingVisit(client, client.lastCompleted || client.nextDue, client.invoiced);
+  visit.visitDueDate = client.visitDueDate || client.lastCompleted || client.nextDue;
   client.finished = false;
   client.paid = (client.type || 'recurring') === 'recurring';
   client.invoiced = false;
+  client.visitDueDate = '';
 }
 
 function scheduleAgainButton(job) {
@@ -2712,6 +2866,7 @@ function normalizeClient(
 ){
 
   return {
+    visitDueDate: typeof c.visitDueDate === "string" ? c.visitDueDate : "",
     sourceClientId: typeof c.sourceClientId === "string" ? c.sourceClientId : "",
     invoiceRequired: c.type !== "event" && c.invoiceRequired === true,
     invoiced: c.invoiceRequired === true && c.paid === false && c.invoiced === true,
@@ -4115,7 +4270,7 @@ function makeUnpaidRecord({clientId = "", name = "", price, date, notes = ""}){
   }
 
   return normalizeClient({
-    id: makeId(), sourceClientId: source?.id || "", name: jobName, address: source?.address || "", suburb: source?.suburb || "",
+    id: makeId(), visitDueDate: date, sourceClientId: source?.id || "", name: jobName, address: source?.address || "", suburb: source?.suburb || "",
     phone: source?.phone || "", price: amount, cycle: 0,
     nextDue: date, lastCompleted: date, notes: String(notes).trim(), type: "oneoff",
     invoiceRequired: Boolean(source?.invoiceRequired), invoiced: false,
@@ -4540,6 +4695,8 @@ function render(){
   renderOneOffUnpaidList(
     oneOffUnpaid
   );
+
+  queueMicrotask(checkMonthlyBankReview);
 
 }
 
@@ -5229,6 +5386,7 @@ function finishClient(id){
   lastAction.completedAt = Date.now();
   const completedDate = iso(today());
   if (client.type === 'oneoff') {
+    client.visitDueDate = client.nextDue;
     client.lastCompleted = completedDate;
     client.finished = true;
     client.paid = false;
@@ -6110,6 +6268,7 @@ function addOnCallJobToSchedule(){
   }
   preserveUnpaidVisit(client);
   client.nextDue = date;
+  client.visitDueDate = "";
   client.finished = false;
   client.paid = (client.type || 'recurring') === 'recurring';
   client.activeJob = client.type === 'oncall';
@@ -10259,7 +10418,11 @@ refreshAdBookingPanels();
   separate schedule.
 */
 
-initCloud();
+initializeMonthlyBankReview();
+initCloud().finally(() => {
+  monthlyBankReady = true;
+  checkMonthlyBankReview();
+});
 
 
 // Noticeboard loading and rotation now live in ads.js.
