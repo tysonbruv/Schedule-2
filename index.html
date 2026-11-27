@@ -875,7 +875,7 @@ html.lawn-ad-open, html.lawn-ad-open body { overflow:hidden;overscroll-behavior:
     Next due date
   </label>
   <input id="dueInput" type="date">
-  <p class="field-hint" id="onCallDateHint" hidden>Choose a date to add their first job now. Leave blank to save the client only.</p>
+  <p class="field-hint" id="onCallDateHint" hidden>Choose a date to add their job to the schedule. Leave blank to save the client only.</p>
 </div>
 <fieldset class="field invoice-field" id="invoiceField"><legend>Invoice</legend>
       <div class="invoice-options"><label><input type="radio" name="invoice-required" id="invoice-yes" value="yes"><span>Yes</span></label><label><input type="radio" name="invoice-required" id="invoice-no" value="no" checked><span>No</span></label></div>
@@ -5812,13 +5812,13 @@ function syncEventTimeControl(){
 }
 
 
-// New on-call clients can have their first job booked in the same form.
+// On-call clients can have a job booked in the same form.
 // A blank date still allows a directory-only client to be saved.
 function syncOnCallDateAction(){
-  const isNewOnCall = formMode === "oncall" && editingId === null;
-  document.getElementById("onCallDateHint").hidden = !isNewOnCall;
+  const isOnCall = formMode === "oncall";
+  document.getElementById("onCallDateHint").hidden = !isOnCall;
 
-  if(isNewOnCall){
+  if(isOnCall){
     dueInput.setAttribute("aria-describedby", "onCallDateHint");
     saveClientBtn.textContent = dueInput.value
       ? "Save client & schedule"
@@ -5920,7 +5920,7 @@ function configureFormForMode(mode){
     .classList
     .toggle(
       "hidden-field",
-      isOnCall && editingId !== null
+      false
     );
 
 
@@ -5951,8 +5951,8 @@ function configureFormForMode(mode){
       (
         isOnCallJob
           ? "Job date"
-          : isOnCall && editingId === null
-            ? "First job date (optional)"
+          : isOnCall
+            ? "Job date (optional)"
             : "Next due date"
       );
 
@@ -6400,8 +6400,8 @@ function editClient(
     c.cycle ||
     30;
 
-  dueInput.value =
-    c.nextDue;
+  dueInput.value = c.type === "oncall" && (!c.activeJob || c.finished)
+    ? "" : c.nextDue;
 
   notesInput.value =
     c.notes ||
@@ -6464,6 +6464,7 @@ function editClient(
       : "block";
 
 
+  syncOnCallDateAction();
   setInvoiceForm(c);
   show(
     "formScreen"
@@ -6513,9 +6514,12 @@ function saveClientForm(){
         )
       : null;
 
-  const scheduleFirstOnCallJob = savedType === "oncall"
-    && !existingClient
-    && Boolean(dueInput.value);
+  const scheduleOnCallVisit = savedType === "oncall" && Boolean(dueInput.value);
+  if (scheduleOnCallVisit && (!/^\d{4}-\d{2}-\d{2}$/.test(dueInput.value) ||
+      iso(dateFromIso(dueInput.value)) !== dueInput.value)) {
+    dueInput.focus();
+    return;
+  }
 
 
   const selectedEventTime =
@@ -6581,19 +6585,7 @@ function saveClientForm(){
         )
         : 0,
 
-    nextDue:
-      savedType ===
-      "oncall" &&
-      !isOnCallJob &&
-      existingClient
-        ? existingClient.nextDue
-        :
-        (
-          dueInput.value ||
-          iso(
-            today()
-          )
-        ),
+    nextDue: dueInput.value || existingClient?.nextDue || iso(today()),
 
     notes:
       notesInput
@@ -6614,19 +6606,7 @@ function saveClientForm(){
     type:
       savedType,
 
-    activeJob:
-      isOnCallJob || scheduleFirstOnCallJob
-        ? true
-        :
-        (
-          savedType ===
-          "oncall"
-            ? Boolean(
-                existingClient &&
-                existingClient.activeJob
-              )
-            : false
-        )
+    activeJob: scheduleOnCallVisit
 
   };
 
@@ -6650,7 +6630,7 @@ function saveClientForm(){
 
       if (isUnpaidJob(c) && !c.sourceClientId &&
           (data.nextDue !== c.nextDue || previousType !== savedType ||
-           (isOnCallJob && schedulingNewOnCallJob))) {
+           (isOnCallJob && schedulingNewOnCallJob) || (scheduleOnCallVisit && c.finished))) {
         preserveUnpaidVisit(c);
       }
 
@@ -6685,11 +6665,17 @@ function saveClientForm(){
         c.finished =
           false;
 
-        c.activeJob =
-          false;
+        c.activeJob = scheduleOnCallVisit;
+        if (savedType === "oncall") c.paid = false;
 
       }
 
+
+      if (savedType === "oncall" && scheduleOnCallVisit) {
+        c.finished = false;
+        c.paid = false;
+        c.visitDueDate = "";
+      }
 
       if (!c.invoiceRequired || schedulingNewOnCallJob || previousType !== savedType) c.invoiced = false;
       touchClient(
@@ -6709,7 +6695,7 @@ function saveClientForm(){
 
         paid:
           savedType ===
-          "oneoff" || scheduleFirstOnCallJob
+          "oneoff" || scheduleOnCallVisit
             ? false
             : true,
 
