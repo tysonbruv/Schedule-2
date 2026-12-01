@@ -637,6 +637,12 @@ html.lawn-ad-open, html.lawn-ad-open body { overflow:hidden;overscroll-behavior:
 .monthly-bank-footer { display:flex; justify-content:flex-end; margin-top:20px; }
 .monthly-bank-footer button { min-width:110px; min-height:44px; }
 @media(max-width:400px) { .monthly-bank-review { padding:20px; } .monthly-bank-review h2 { font-size:21px; } }
+.tax-return-bar { display:flex; align-items:center; flex-wrap:wrap; gap:12px; max-width:1160px; margin:auto; padding:16px 20px; }
+.tax-return-bar span { color:var(--muted); font-size:12px; flex:1; }
+#simple-tax-frame { display:block; border:0; width:100%; min-height:100dvh; background:var(--bg); }
+.payment-date-label { display:block; text-align:left; color:var(--muted); font-size:12px; margin:18px 0 8px; }
+#payment-date { width:100%; margin-bottom:16px; }
+.monthly-bank-row input[type=date] { width:100%; max-width:180px; min-height:40px; margin-top:8px; font-size:13px; }
 </style></head>
 <body>
 <a class="skip-link" href="#main">Skip to schedule</a><div class="app-shell"><header class="app-header">
@@ -1242,14 +1248,22 @@ html.lawn-ad-open, html.lawn-ad-open body { overflow:hidden;overscroll-behavior:
 <div class="paid-pop" id="paidPopup" role="dialog" aria-modal="true" aria-labelledby="paid-title" aria-describedby="paid-description">
   <div class="paid-box">
     <div class="paid-title" id="paid-title">Payment received?</div>
-    <p class="paid-description" id="paid-description">Record this payment for the visit.</p><div class="paid-actions">
+    <p class="paid-description" id="paid-description">Record this payment for the visit. Its amount will be added to tax income.</p>
+    <label class="payment-date-label" for="payment-date">Date payment arrived</label>
+    <input type="date" id="payment-date">
+    <p id="payment-tax-error" class="form-error" role="alert" hidden></p><div class="paid-actions">
       <button class="yes-btn" id="paidYesBtn">Yes, mark paid</button>
       <button class="no-btn" id="paidNoBtn">Not yet</button>
     </div>
   </div>
 </div>
 </main>
-<footer class="app-footer"><span>Lawn Schedule</span><span>One job at a time.</span></footer></div><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<footer class="app-footer"><span>Lawn Schedule</span><span>One job at a time.</span></footer></div>
+<section id="tax-workspace" hidden aria-label="Simple Tax AU">
+  <nav class="tax-return-bar" aria-label="Return to schedule"><button type="button" class="small-btn" id="back-to-schedule">← Lawn Schedule</button><span id="tax-account-note"></span><button type="button" class="small-btn" id="import-tax-records" hidden>Import existing tax records</button></nav>
+  <iframe id="simple-tax-frame" title="Simple Tax AU" hidden></iframe>
+</section>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 /* Client names share one order in the list, the section headings and the index. */
 const clientDirectoryAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'.split('');
@@ -2694,6 +2708,241 @@ let monthlyBankReady = false;
 let monthlyBankReview = null;
 const monthlyBankAcknowledged = new Map();
 
+// The tax ledger uses the existing account-owned JSON backup rows. It never
+// appears as a client, job or unpaid visit.
+const TAX_LEDGER_ID = 'f10d8542-2e8d-4ca5-9171-8679a768ab23';
+let pendingTaxPaymentDate = null;
+let taxFrameScope = null;
+let taxFrameSignature = '';
+let taxFrameNeedsRefresh = false;
+let taxLastStamp = 0;
+
+function taxScope() {
+  return activeStorageMode === 'user' && currentUser ? 'user.' + currentUser.id : 'guest';
+}
+
+function taxLedger(create = false) {
+  let ledger = clients.find(item => item.id === TAX_LEDGER_ID && item.type === 'taxledger');
+  if (!ledger && create) {
+    ledger = normalizeClient({id:TAX_LEDGER_ID, type:'taxledger', name:'Tax records',
+      paid:true, finished:true, taxCells:{}, updatedAt:nowStamp()});
+    clients.push(ledger);
+  }
+  return ledger;
+}
+
+function cleanTaxCells(cells) {
+  const result = {};
+  if (!cells || typeof cells !== 'object' || Array.isArray(cells)) return result;
+  for (const [key, cell] of Object.entries(cells)) {
+    if (!/^(taxTracker\.|simpleTaxAU\.|lawnTax\.)/.test(key) || !cell ||
+        (cell.value !== null && typeof cell.value !== 'string') ||
+        !Number.isFinite(Date.parse(cell.updatedAt))) continue;
+    result[key] = {value:cell.value, updatedAt:cell.updatedAt};
+  }
+  return result;
+}
+
+function mergeTaxLedger(local, remote) {
+  const cells = {...cleanTaxCells(remote.taxCells)};
+  for (const [key, cell] of Object.entries(cleanTaxCells(local?.taxCells))) {
+    const other = cells[key];
+    if (!other || cell.updatedAt > other.updatedAt ||
+        (cell.updatedAt === other.updatedAt && String(cell.value) > String(other.value))) cells[key] = cell;
+  }
+  reconcileTaxPayments(cells);
+  const merged = normalizeClient({...remote, id:TAX_LEDGER_ID, taxCells:cells});
+  if (JSON.stringify(cells) !== JSON.stringify(cleanTaxCells(remote.taxCells))) merged.updatedAt = taxStamp();
+  return merged;
+}
+
+function taxStamp() {
+  taxLastStamp = Math.max(Date.now(), taxLastStamp + 1);
+  return new Date(taxLastStamp).toISOString();
+}
+
+function reconcileTaxPayments(cells) {
+  const receipts = new Map();
+  for (const [key, cell] of Object.entries(cells)) {
+    if (!key.startsWith('lawnTax.payment.')) continue;
+    try {
+      const receipt = JSON.parse(cell.value);
+      if (receipt?.status === 'paid' && receipt.id && /^taxTracker\.(company\.)?i\d{4}$/.test(receipt.incomeKey)) receipts.set(receipt.id,receipt);
+    } catch {}
+  }
+  const keys = new Set([...Object.keys(cells).filter(key => /^taxTracker\.(company\.)?i\d{4}$/.test(key)),
+    ...[...receipts.values()].map(receipt => receipt.incomeKey)]);
+  for (const key of keys) {
+    let list;
+    try { list = JSON.parse(cells[key]?.value || '[]'); } catch { list = []; }
+    if (!Array.isArray(list)) list = [];
+    const updated = [];
+    const seen = new Set();
+    const appendReceipt = receipt => {
+      if (!receipt || receipt.incomeKey !== key || seen.has(receipt.id)) return;
+      seen.add(receipt.id);
+      updated.push({amount:receipt.amount, desc:receipt.name + ' · paid ' + receipt.date,
+        paymentDate:receipt.date, clientId:receipt.clientId, _lawnPaymentId:receipt.id});
+    };
+    for (const entry of list) {
+      if (!entry._lawnPaymentId) updated.push(entry);
+      else appendReceipt(receipts.get(entry._lawnPaymentId));
+    }
+    for (const receipt of [...receipts.values()].sort((a,b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))) appendReceipt(receipt);
+    const value = JSON.stringify(updated);
+    if (cells[key]?.value !== value) cells[key] = {value,updatedAt:taxStamp()};
+  }
+}
+
+function taxGet(key) {
+  return taxLedger()?.taxCells?.[key]?.value ?? null;
+}
+
+function taxCommit(values, persist = true) {
+  const changed = Object.entries(values).filter(([key,value]) => taxGet(key) !== value);
+  if (!changed.length) return;
+  const ledger = taxLedger(true);
+  const stamp = taxStamp();
+  for (const [key,value] of changed) ledger.taxCells[key] = {value,updatedAt:stamp};
+  reconcileTaxPayments(ledger.taxCells);
+  ledger.updatedAt = taxStamp();
+  taxFrameNeedsRefresh = true;
+  if (persist) saveLocal();
+}
+
+function taxArray(key) {
+  try { const list = JSON.parse(taxGet(key) || '[]'); return Array.isArray(list) ? list : []; }
+  catch { return []; }
+}
+
+function taxIncomeKey(date, mode) {
+  const parsed = dateFromIso(date);
+  const year = parsed.getMonth() >= 6 ? parsed.getFullYear() : parsed.getFullYear() - 1;
+  return 'taxTracker.' + (mode === 'company' ? 'company.' : '') + 'i' + year;
+}
+
+function validTaxPaymentDate(date) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && iso(dateFromIso(date)) === date && date <= iso(today());
+}
+
+function preparePaymentTax(client, date) {
+  const amount = Math.round(Number(client.price) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const visit = client.id + ':' + client.nextDue + ':' + (isUnpaidJob(client) ? 'owed' : 'visit');
+  const receiptKey = 'lawnTax.payment.' + visit;
+  let previous;
+  try { previous = JSON.parse(taxGet(receiptKey) || 'null'); } catch {}
+  if (previous?.status === 'paid') return {duplicate:true};
+  const id = previous?.id || 'lawn-' + visit;
+  const mode = taxGet('taxTracker.taxMode') === 'company' ? 'company' : 'soleTrader';
+  return {receiptKey, id, incomeKey:taxIncomeKey(date, mode), date, amount,
+    name:client.name, clientId:client.sourceClientId || client.id};
+}
+
+function commitPaymentTax(payment) {
+  if (!payment || payment.duplicate) return;
+  const list = taxArray(payment.incomeKey).filter(entry => entry._lawnPaymentId !== payment.id);
+  list.push({amount:payment.amount, desc:payment.name + ' · paid ' + payment.date,
+    paymentDate:payment.date, clientId:payment.clientId, _lawnPaymentId:payment.id});
+  taxCommit({[payment.incomeKey]:JSON.stringify(list),
+    [payment.receiptKey]:JSON.stringify({...payment,status:'paid'})}, false);
+  lastAction.taxReceiptKey = payment.receiptKey;
+}
+
+function reversePaymentTax(receiptKey) {
+  let receipt;
+  try { receipt = JSON.parse(taxGet(receiptKey) || 'null'); } catch {}
+  if (!receipt || receipt.status !== 'paid') return;
+  taxCommit({[receipt.incomeKey]:JSON.stringify(taxArray(receipt.incomeKey)
+    .filter(entry => entry._lawnPaymentId !== receipt.id)),
+    [receiptKey]:JSON.stringify({...receipt,status:'undone'})}, false);
+}
+
+function connectTaxStore() {
+  const scope = taxScope();
+  const allowed = key => /^(taxTracker\.|simpleTaxAU\.)/.test(key);
+  return {
+    getItem(key) { return scope === taxScope() && allowed(key) ? taxGet(key) : null; },
+    setItem(key,value) { if (scope === taxScope() && allowed(key)) taxCommit({[key]:String(value)}); },
+    setMany(values) {
+      if (scope !== taxScope()) return;
+      taxCommit(Object.fromEntries(Object.entries(values).filter(([key]) => allowed(key))));
+    },
+    removeItem(key) { if (scope === taxScope() && allowed(key)) taxCommit({[key]:null}); }
+  };
+}
+
+function refreshTaxFrame() {
+  const frame = document.getElementById('simple-tax-frame');
+  if (!frame || document.getElementById('tax-workspace').hidden) return;
+  const scope = taxScope();
+  const signature = JSON.stringify(taxLedger()?.taxCells || {});
+  if (scope !== taxFrameScope) {
+    taxFrameScope = scope;
+    frame.hidden = true;
+    frame.src = './simple-tax.html';
+  } else if (taxFrameNeedsRefresh || signature !== taxFrameSignature) {
+    frame.contentWindow?.lawnTaxRefresh?.();
+  }
+  taxFrameSignature = signature;
+  taxFrameNeedsRefresh = false;
+  document.getElementById('tax-account-note').textContent = currentUser && activeStorageMode === 'user'
+    ? 'Tax records use your schedule account backup.' : 'Guest Mode · saved on this device';
+  document.getElementById('import-tax-records').hidden = !legacyTaxKeys().length || taxGet('lawnTax.legacyImported') === 'true';
+}
+
+function openTaxView(event) {
+  event?.preventDefault();
+  document.querySelector('.app-shell').hidden = true;
+  document.getElementById('tax-workspace').hidden = false;
+  refreshTaxFrame();
+  window.scrollTo(0,0);
+}
+
+function closeTaxView() {
+  document.getElementById('tax-workspace').hidden = true;
+  document.querySelector('.app-shell').hidden = false;
+  show('homeScreen');
+  render();
+  window.scrollTo(0,0);
+}
+
+function legacyTaxKeys() {
+  try { return Object.keys(localStorage).filter(key => key.startsWith('taxTracker.') || key.startsWith('simpleTaxAU.')); }
+  catch { return []; }
+}
+
+function importLegacyTax() {
+  if (taxGet('lawnTax.legacyImported') === 'true') return;
+  if (!confirm('Copy the tax records previously saved on this device into the current schedule account or Guest Mode? Your existing entries will be kept.')) return;
+  const values = {};
+  for (const key of legacyTaxKeys()) {
+    const value = localStorage.getItem(key);
+    if (/^taxTracker\.(company\.)?[id]\d{4}$/.test(key)) {
+      try {
+        const old = JSON.parse(value);
+        if (Array.isArray(old)) values[key] = JSON.stringify([...taxArray(key), ...old]);
+      } catch {}
+    } else if (taxGet(key) === null) values[key] = value;
+  }
+  values['lawnTax.legacyImported'] = 'true';
+  taxCommit(values);
+  refreshTaxFrame();
+}
+
+function initializeTaxIntegration() {
+  window.lawnTaxBridge = {connect:connectTaxStore, back:closeTaxView, height(height) {
+    if (Number.isFinite(height)) document.getElementById('simple-tax-frame').style.height = Math.max(700,Math.ceil(height)) + 'px';
+  }};
+  document.getElementById('back-to-schedule').addEventListener('click',closeTaxView);
+  document.getElementById('import-tax-records').addEventListener('click',importLegacyTax);
+  document.getElementById('simple-tax-frame').addEventListener('load', () => {
+    document.getElementById('simple-tax-frame').hidden = false;
+    taxFrameNeedsRefresh = true;
+    refreshTaxFrame();
+  });
+}
+
 function monthlyBankScope() {
   return activeStorageMode === 'user' && currentUser
     ? 'user.' + currentUser.id : 'guest';
@@ -2740,13 +2989,18 @@ function renderMonthlyBankReview() {
       due.toLocaleDateString('en-AU', {weekday:'short', day:'numeric', month:'short', year:'numeric'}));
     const amount = document.createElement('span');
     amount.textContent = money(job.price);
-    details.append(name, date, amount);
+    const paymentDate = document.createElement('input');
+    paymentDate.type = 'date';
+    paymentDate.value = iso(today());
+    paymentDate.max = iso(today());
+    paymentDate.setAttribute('aria-label','Payment date for ' + job.name);
+    details.append(name, date, amount, paymentDate);
     const paid = document.createElement('button');
     paid.type = 'button';
     paid.className = 'small-btn monthly-bank-paid';
     paid.textContent = 'Paid';
     paid.setAttribute('aria-label', 'Mark ' + job.name + ', ' + date.textContent + ', ' + amount.textContent + ' paid');
-    paid.addEventListener('click', () => markMonthlyBankJobPaid(job.id));
+    paid.addEventListener('click', () => markMonthlyBankJobPaid(job.id, paymentDate.value));
     row.append(details, paid);
     item.append(row);
     return item;
@@ -2756,14 +3010,16 @@ function renderMonthlyBankReview() {
   document.getElementById('monthly-bank-empty').hidden = jobs.length > 0;
 }
 
-function markMonthlyBankJobPaid(id) {
+function markMonthlyBankJobPaid(id, paymentDate = iso(today())) {
   const dialog = document.getElementById('monthly-bank-review');
   if (!dialog.open || !monthlyBankReview || monthlyBankReview.scope !== monthlyBankScope()) return;
   const job = clients.find(item => item.id === id);
   if (!job || !isUnpaidJob(job)) return;
   // Use the same per-job payment, cloud-save and Undo path as Unpaid.
+  if (!validTaxPaymentDate(paymentDate)) return;
   pendingPaidId = id;
-  markPaidYes();
+  pendingTaxPaymentDate = paymentDate;
+  if (markPaidYes() === false) return;
   renderMonthlyBankReview();
   document.getElementById('monthly-bank-status').textContent = job.name + ' marked paid.';
   document.getElementById('monthly-bank-continue').focus();
@@ -2789,6 +3045,7 @@ function checkMonthlyBankReview() {
     dialog.close();
     monthlyBankReview = null;
   }
+  if (document.getElementById('tax-workspace')?.hidden === false) return;
   if (!monthlyBankReady || syncInProgress || passwordRecoveryMode) return;
   if (dialog.open) { renderMonthlyBankReview(); return; }
   if (monthlyBankWasAcknowledged(scope, month) || document.visibilityState === 'hidden') return;
@@ -2866,6 +3123,7 @@ function normalizeClient(
 ){
 
   return {
+    taxCells: c.type === "taxledger" ? cleanTaxCells(c.taxCells) : undefined,
     visitDueDate: typeof c.visitDueDate === "string" ? c.visitDueDate : "",
     sourceClientId: typeof c.sourceClientId === "string" ? c.sourceClientId : "",
     invoiceRequired: c.type !== "event" && c.invoiceRequired === true,
@@ -4587,7 +4845,7 @@ function render(){
       clients.filter(
         c =>
 
-          !(
+          c.type !== "taxledger" && !(
             (
               c.type ===
               "oneoff" ||
@@ -4697,6 +4955,7 @@ function render(){
   );
 
   queueMicrotask(checkMonthlyBankReview);
+  queueMicrotask(refreshTaxFrame);
 
 }
 
@@ -5418,6 +5677,11 @@ function finishClient(id){
 
 function openPaidPopup(id){
 
+  pendingTaxPaymentDate = null;
+  const dateField = document.getElementById('payment-date');
+  dateField.value = iso(today());
+  dateField.max = iso(today());
+  document.getElementById('payment-tax-error').hidden = true;
   pendingPaidId =
     id;
 
@@ -5433,6 +5697,7 @@ function openPaidPopup(id){
 
 function closePaidPopup(){
 
+  pendingTaxPaymentDate = null;
   pendingPaidId =
     null;
 
@@ -5471,7 +5736,7 @@ function markPaidYes(){
     );
 
 
-  if(!c){
+  if(!c || c.type === "event" || c.type === "taxledger"){
 
     closePaidPopup();
 
@@ -5479,6 +5744,16 @@ function markPaidYes(){
 
   }
 
+
+  const paymentDate = pendingTaxPaymentDate || document.getElementById('payment-date').value || iso(today());
+  if (!validTaxPaymentDate(paymentDate)) {
+    const error = document.getElementById('payment-tax-error');
+    error.textContent = 'Choose the date the money arrived, up to today.';
+    error.hidden = false;
+    return false;
+  }
+  const taxPayment = preparePaymentTax(c, paymentDate);
+  if (taxPayment?.duplicate) { closePaidPopup(); return false; }
 
   /*
     ON-CALL JOB
@@ -5608,6 +5883,7 @@ function markPaidYes(){
 
 
   c.invoiced = false;
+  commitPaymentTax(taxPayment);
   saveLocal();
 
   render();
@@ -5615,6 +5891,7 @@ function markPaidYes(){
   renderUnpaidJobs();
 
   closePaidPopup();
+  return true;
 
 }
 
@@ -5710,6 +5987,8 @@ function undoLastAction(){
 
   }
 
+
+  if (lastAction.taxReceiptKey) reversePaymentTax(lastAction.taxReceiptKey);
 
   if (lastAction.createdDebtId) {
     const debt = clients.find(item => item.id === lastAction.createdDebtId);
@@ -8605,6 +8884,13 @@ function mergeCloudRows(
     }
 
 
+    if (id === TAX_LEDGER_ID && row.data?.type === 'taxledger' && cloudTime > tombstoneTime) {
+      const remote = normalizeClient({...row.data,id,updatedAt:cloudStamp});
+      localMap.set(id, mergeTaxLedger(local,remote));
+      delete deletedClients[id];
+      continue;
+    }
+
     /*
       ACTIVE CLOUD CLIENT
     */
@@ -10404,10 +10690,12 @@ refreshAdBookingPanels();
   separate schedule.
 */
 
+initializeTaxIntegration();
 initializeMonthlyBankReview();
 initCloud().finally(() => {
   monthlyBankReady = true;
-  checkMonthlyBankReview();
+  if (new URLSearchParams(location.search).get('view') === 'tax') openTaxView();
+  else checkMonthlyBankReview();
 });
 
 
@@ -10466,7 +10754,9 @@ initCloud().finally(() => {
     window.scrollTo(0, 0);
   }
   byId('schedule-tab').addEventListener('click', goHome);
-  document.querySelector('.brand').addEventListener('click', goHome);
+  document.querySelector('.brand').addEventListener('click', openTaxView);
+  document.querySelector('.brand').setAttribute('aria-label','Open Simple Tax AU');
+  document.querySelector('.brand').title = 'Switch to Simple Tax AU';
 
   const primaryScreens = {
     homeScreen: { title: todayPretty, description: '', tab: 'schedule-tab' },
@@ -10530,6 +10820,7 @@ initCloud().finally(() => {
     const directory = clients.filter(client => ['recurring', 'oncall'].includes(client.type || 'recurring'));
     const unpaid = clients.filter(isUnpaidJob);
     const todayItems = clients.filter(client => {
+      if (client.type === 'taxledger') return false;
       if (client.nextDue !== date) return false;
       if (client.type === 'event') return true;
       if (client.type === 'oncall' && !client.activeJob) return false;
@@ -10586,14 +10877,14 @@ initCloud().finally(() => {
     icon.className = 'empty-icon';
     icon.innerHTML = icons.calendar;
     const title = document.createElement('h3');
-    title.textContent = clients.length ? 'Nothing lined up here.' : 'Your next job starts here.';
+    title.textContent = clients.some(client => client.type !== "taxledger") ? 'Nothing lined up here.' : 'Your next job starts here.';
     const description = document.createElement('p');
-    description.textContent = clients.length ? 'Add a new visit, or check Unpaid for work awaiting payment.' : 'Add a client, a one-off job or a personal event. We’ll keep the order clear.';
+    description.textContent = clients.some(client => client.type !== "taxledger") ? 'Add a new visit, or check Unpaid for work awaiting payment.' : 'Add a client, a one-off job or a personal event. We’ll keep the order clear.';
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'empty-add';
-    add.textContent = clients.length ? 'Add something new →' : 'Add your first client →';
-    add.addEventListener('click', () => clients.length ? addToggle.click() : addClient());
+    add.textContent = clients.some(client => client.type !== "taxledger") ? 'Add something new →' : 'Add your first client →';
+    add.addEventListener('click', () => clients.some(client => client.type !== "taxledger") ? addToggle.click() : addClient());
     empty.append(icon, title, description, add);
   }
   const lists = ['clientList', 'recurringUnpaidList', 'unpaidList', 'allClientsList', 'unpaidJobsList'].map(byId);
@@ -10742,6 +11033,7 @@ function createLawnAdPopup() {
   }
 
   function canShow() {
+    if (document.getElementById('tax-workspace')?.hidden === false) return false;
     if (document.visibilityState === 'hidden' || dialog.open) return false;
     const screen = document.querySelector('.screen.active');
     if (!['homeScreen', 'allClientsScreen', 'unpaidJobsScreen'].includes(screen?.id)) return false;
