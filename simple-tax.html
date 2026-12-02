@@ -2302,6 +2302,7 @@ html.tax-modal-open { overflow:hidden; }
           <div class="amount">${deduction ? "-" : ""}${moneySmart(entry.amount)}</div>
           <div class="desc">${safeTaxDescription(entry.desc || "-")}</div>
         `;
+        if (deduction) window.decorateDeductionReceipt?.(card, entry);
         el.appendChild(card);
       });
     }
@@ -2434,11 +2435,13 @@ html.tax-modal-open { overflow:hidden; }
           renderFullList(type);
         });
 
+        if (isDeduction) window.decorateDeductionReceipt?.(row, entry);
         log.appendChild(row);
       }
     }
 
     function updateUI() {
+      window.cleanReceiptThumbnails?.();
       const grossCents = totalCents(incomes);
       const dedCents = totalCents(deductions);
       const rawNetCents = grossCents - dedCents;
@@ -3090,6 +3093,7 @@ html.tax-modal-open { overflow:hidden; }
       openHelp();
     }
   </script>
+<script src="./receipts.js"></script>
 <script>
 /* Appearance and accessibility only; the original calculation script is intact. */
 (() => {
