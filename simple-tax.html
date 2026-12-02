@@ -9,8 +9,6 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelector('.app-brand').addEventListener('click', event => {
     event.preventDefault(); event.stopImmediatePropagation(); parent.lawnTaxBridge?.back();
   },true);
-  const observer = new ResizeObserver(() => parent.lawnTaxBridge?.height(document.documentElement.scrollHeight));
-  observer.observe(document.body);
 });
 </script>
   <meta charset="UTF-8">
@@ -1315,7 +1313,7 @@ button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible {
 .theme-switch span { display:block; width:12px; height:12px; border-radius:50%; background:#fff; box-shadow:0 1px 3px #0002; transition:transform .15s; }
 .theme-toggle[aria-checked="true"] .theme-switch { background:#0071e3; }
 .theme-toggle[aria-checked="true"] .theme-switch span { transform:translateX(11px); }
-.screen { width:100%; padding:0; border:0; border-radius:0; background:transparent; overflow:visible; }
+.screen { width:100%; min-height:0; padding:0; border:0; border-radius:0; background:transparent; overflow:visible; }
 .workspace-head { padding:42px 0 29px; }
 .eyebrow { font-size:9px; font-weight:600; letter-spacing:1.4px; color:var(--muted); margin:0 0 12px; line-height:1.5; }
 h1 { font-size:39px; line-height:1.16; letter-spacing:-1.5px; font-weight:630; }
@@ -1515,7 +1513,7 @@ html.tax-modal-open { overflow:hidden; }
   .tax-bracket-range,.tax-bracket-rate { white-space:normal; font-size:11px; }
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none!important; scroll-behavior:auto!important; } }
-</style></head>
+</style><style>html { height:auto; min-height:0; overflow-x:hidden; overflow-y:auto; overscroll-behavior-y:contain; } body { min-height:0; } .screen { min-height:0; }</style></head>
 <body>
   <div class="tax-shell"><header class="app-header"><a class="app-brand" href="#mainScreen"><span class="app-mark" aria-hidden="true"><svg viewbox="0 0 24 24"><rect x="4.5" y="3.5" width="15" height="17" rx="3"></rect><path d="M8 7h8M8 11h2m4 0h2M8 15h2m4 0h2M8 18h2m4-3v3"></path></svg></span><span><strong>Simple Tax AU</strong><small>A little less admin.</small></span></a><div class="header-actions"><div class="device-controls"><span class="device-note">With your schedule</span><button class="theme-toggle" id="theme-toggle" type="button" role="switch" aria-checked="false" aria-label="Dark theme"><svg viewbox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"></path></svg><span>Dark theme</span><span class="theme-switch" aria-hidden="true"><span></span></span></button></div><button class="small-btn help-btn" id="helpBtn" aria-label="Open help">Help</button>
       </div></header><main id="mainScreen" class="screen">
