@@ -1267,6 +1267,7 @@ html.tax-view-open body { position:fixed; inset:0; width:100%; }
   <iframe id="simple-tax-frame" title="Simple Tax AU" hidden></iframe>
 </section>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="./receipt-store.js"></script>
 <script>
 /* Client names share one order in the list, the section headings and the index. */
 const clientDirectoryAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'.split('');
@@ -2861,10 +2862,16 @@ function reversePaymentTax(receiptKey) {
     [receiptKey]:JSON.stringify({...receipt,status:'undone'})}, false);
 }
 
+let receiptPhotoStore;
 function connectTaxStore() {
   const scope = taxScope();
+  receiptPhotoStore ||= window.createReceiptPhotoStore({getScope:taxScope, getCloud:() => supabaseClient});
+  const photos = receiptPhotoStore.connect(scope);
+  photos.sync().catch(() => {});
   const allowed = key => /^(taxTracker\.|simpleTaxAU\.)/.test(key);
   return {
+    photos,
+    isCurrent: () => scope === taxScope(),
     getItem(key) { return scope === taxScope() && allowed(key) ? taxGet(key) : null; },
     setItem(key,value) { if (scope === taxScope() && allowed(key)) taxCommit({[key]:String(value)}); },
     setMany(values) {
