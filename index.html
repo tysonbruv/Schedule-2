@@ -5143,7 +5143,7 @@ function renderNormalList(list){
 
       const jobButtons =
         '<div class="job-actions">' +
-        '<button type="button" class="small-btn remove-visit">Remove</button>' +
+        (selected ? '<button type="button" class="small-btn remove-visit">Remove</button>' : '') +
         '<button class="finish-small" onclick="event.stopPropagation();finishClient(\'' + c.id + '\')">Finish</button>' +
         '<button class="paid-btn ' + paidClass + '" onclick="event.stopPropagation();openPaidPopup(\'' + c.id + '\')">Finish &amp; paid</button>' +
         '</div>';
@@ -5258,11 +5258,13 @@ function renderNormalList(list){
 
         actions;
 
-      const bookedDate = c.nextDue;
-      row.querySelector('.remove-visit').onclick = event => {
-        event.stopPropagation();
-        removeScheduledVisit(c.id, bookedDate);
-      };
+      if (selected) {
+        const bookedDate = c.nextDue;
+        row.querySelector('.remove-visit').onclick = event => {
+          event.stopPropagation();
+          removeScheduledVisit(c.id, bookedDate);
+        };
+      }
 
 
       row.onclick =
