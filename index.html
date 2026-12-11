@@ -169,11 +169,13 @@ textarea { min-height: 95px; resize: vertical; }
 .paid-btn { margin-top: 9px; font-size: 10px; min-height: 31px; padding: 5px 10px; background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
 .paid-btn:hover { border-color: var(--accent); }
 .paid-btn.mark-paid { background: var(--payment-orange); border-color: var(--payment-orange-border); color: var(--payment-orange-text); font-weight: 600; }
+.job-actions button.remove-visit { margin-inline-end: auto; color: var(--red); background: color-mix(in srgb, var(--red) 12%, var(--input)); border-color: color-mix(in srgb, var(--red) 30%, transparent); }
+.job-actions .remove-visit:hover { border-color: var(--red); }
 .paid-btn.mark-paid:hover { filter: brightness(.95); }
 .finish-small { background: var(--input); border-color: var(--border); color: var(--text); }
 .finish-small:hover { background: var(--hover); }
 .job-actions { display: flex; justify-content: flex-end; gap: 8px; grid-column: 1 / -1; }
-.job-actions .paid-btn, .job-actions .finish-small { margin: 0; min-height: 35px; font-size: 11px; padding: 7px 12px; white-space: nowrap; }
+.job-actions .paid-btn, .job-actions .finish-small, .job-actions .remove-visit { margin: 0; min-height: 35px; font-size: 11px; padding: 7px 12px; white-space: nowrap; }
 .delete-small, .danger-btn { color: var(--red); background: transparent; border-color: var(--border); }
 .delete-small:hover, .danger-btn:hover { background: var(--input); }
 .selected-actions { display: grid; grid-column: 1 / -1; grid-template-columns: 1fr 1fr; gap: 8px; border-top: 1px solid var(--border); margin-top: 5px; padding-top: 14px; }
@@ -411,7 +413,7 @@ summary::-webkit-details-marker { display: none; }
   .row-right { max-width: 105px; min-width: 80px; font-size: 10px; }
   .price { font-size: 18px; }
   .paid-btn { font-size: 9px; padding: 6px 9px; min-height: 32px; }
-  .job-actions .paid-btn, .job-actions .finish-small { min-height: 38px; padding: 8px 12px; }
+  .job-actions .paid-btn, .job-actions .finish-small, .job-actions .remove-visit { min-height: 38px; padding: 8px 12px; }
   .workspace-title-row { gap: 12px; }
   .workspace-title-row .add-unpaid-button { font-size: 11px; min-height: 37px; padding: 8px 10px; }
   .next-scheduled-date { font-size: 8px; }
@@ -5141,6 +5143,7 @@ function renderNormalList(list){
 
       const jobButtons =
         '<div class="job-actions">' +
+        '<button type="button" class="small-btn remove-visit">Remove</button>' +
         '<button class="finish-small" onclick="event.stopPropagation();finishClient(\'' + c.id + '\')">Finish</button>' +
         '<button class="paid-btn ' + paidClass + '" onclick="event.stopPropagation();openPaidPopup(\'' + c.id + '\')">Finish &amp; paid</button>' +
         '</div>';
@@ -5254,6 +5257,12 @@ function renderNormalList(list){
         jobButtons +
 
         actions;
+
+      const bookedDate = c.nextDue;
+      row.querySelector('.remove-visit').onclick = event => {
+        event.stopPropagation();
+        removeScheduledVisit(c.id, bookedDate);
+      };
 
 
       row.onclick =
@@ -5646,6 +5655,31 @@ function storeAction(
    FINISHED
 ========================================================= */
 
+function removeScheduledVisit(id, bookedDate) {
+  const client = clients.find(item => item.id === id);
+  if (!client || client.nextDue !== bookedDate || client.sourceClientId ||
+      client.finished || isUnpaidJob(client)) return;
+
+  const type = client.type || 'recurring';
+  if (!['recurring', 'oneoff', 'oncall'].includes(type) ||
+      (type === 'oncall' && !client.activeJob)) return;
+
+  storeAction(client, 'removeVisit');
+  const followingVisit = nextRecurringDue(client);
+  if (followingVisit) {
+    client.nextDue = followingVisit;
+  } else {
+    // Keep the client available in All Clients until they book again.
+    client.type = 'oncall';
+    client.activeJob = false;
+  }
+
+  touchClient(client);
+  selectedClientId = null;
+  saveLocal();
+  render();
+}
+
 function finishClient(id){
   const client = clients.find(item => item.id === id);
   if (!client || client.type === 'event' || client.sourceClientId || isUnpaidJob(client)) return;
@@ -5931,7 +5965,10 @@ function renderUndo(){
     lastAction.before.name;
 
 
-  if(lastAction.action === "setTomorrow"){
+  if (lastAction.action === 'removeVisit') {
+    undoText.textContent = name + ' · ' + prettyShort(lastAction.before.nextDue) + ' visit removed.';
+  }
+  else if(lastAction.action === "setTomorrow"){
     undoText.textContent = name + " moved to tomorrow. Undo?";
   }
   else if(
